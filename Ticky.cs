@@ -18,14 +18,14 @@ using System.Web.Script.Serialization;
 using F=System.Windows.Forms;
 using B=System.Windows.Media.Brush;
 class Item {
- public string id=Guid.NewGuid().ToString("N"),title="",project="",due="",done="";
+ public string id=Guid.NewGuid().ToString("N"),title="",project="",due="",deadline="",done="";
  public bool high,daily,alert;
 }
 class Data {
  public List<Item> tasks=new List<Item>();
  public double x=-99999,y,w=346,h=430,opacity=.96;
  public int mode,theme;
- public double[] widths=new double[4],heights=new double[4]; public bool pin;
+ public double[] widths=new double[4],heights=new double[4]; public bool pin,desktopLocked;
  public string url="",model="",key="";
 }
 class Ticky:Window {
@@ -57,6 +57,7 @@ class Ticky:Window {
  System.Net.ServicePointManager.SecurityProtocol=System.Net.SecurityProtocolType.Tls12;var app=new Application();
  app.DispatcherUnhandledException+=(s,e)=>{MessageBox.Show(e.Exception.Message,"Ticky");e.Handled=true;};
  var t=new Ticky();
+ if(!test&&(t.d.desktopLocked||args.Contains("--desktop"))){t.Topmost=false;t.Loaded+=delegate{t.Lock();};}
  if(test){t.Test();return;}
  app.Run(t);
  }catch(Exception ex){if(test)File.WriteAllText("test.log",ex.ToString());else MessageBox.Show(ex.Message,"Ticky");Environment.ExitCode=1;}
@@ -83,6 +84,7 @@ class Ticky:Window {
  Tray();ready=true;timer.Tick+=delegate{Tick();};timer.Start();
  if(!hot)Notify("Alt + Q 已被占用，可双击托盘图标快速添加。");
  };
+ StateChanged+=delegate{if(locked&&WindowState==WindowState.Minimized)Dispatcher.BeginInvoke(new Action(Lower));};
  Closed+=delegate{timer.Stop();UnregisterHotKey(hwnd,1);tray.Dispose();Save();};
  MouseMove+=delegate{if(Mouse.GetPosition(this).Y>Height-23||Mouse.GetPosition(this).X>Width-65||Mouse.GetPosition(this).X<48)return;if(d.mode==2&&!expanded&&!locked&&ready&&Mouse.LeftButton!=MouseButtonState.Pressed){expanded=true;Draw();Fit();}};
  MouseLeave+=delegate{if(Mouse.Captured==null&&!locked&&d.mode==2&&expanded&&!IsKeyboardFocusWithin){expanded=false;Draw();}};
@@ -109,7 +111,7 @@ class Ticky:Window {
  Height=d.heights[k]=Math.Max(HMin(),Math.Min(SystemParameters.VirtualScreenHeight,h));
  }
  Border LockButton(bool closed){
- var b=new Border{Width=30,Height=30,CornerRadius=new CornerRadius(9),Background=closed?ColorOf("7DEAC4"):panel,Cursor=Cursors.Hand,ToolTip=closed?"点击解锁，恢复鼠标操作":"锁定窗口，让鼠标穿透"};
+ var b=new Border{Width=30,Height=30,CornerRadius=new CornerRadius(9),Background=closed?ColorOf("7DEAC4"):panel,Cursor=Cursors.Hand,ToolTip=closed?"点击解锁，恢复鼠标操作":"锁定窗口，沉到桌面并穿透鼠标"};
  var shape=new System.Windows.Shapes.Path{Stroke=closed?ColorOf("122F30"):accent,StrokeThickness=1.65,StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,Width=20,Height=20,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Data=Geometry.Parse("M5,9 L15,9 Q17,9 17,11 L17,16 Q17,18 15,18 L5,18 Q3,18 3,16 L3,11 Q3,9 5,9 Z M10,12 L10,15 M6,9 L6,6 A4,4 0 0 1 14,6 "+(closed?"L14,9":""))};
  b.Child=shape;
  b.MouseLeftButtonDown+=(s,e)=>{e.Handled=true;if(closed)Unlock();else Lock();};
@@ -121,12 +123,45 @@ class Ticky:Window {
  var q=PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice.Transform(pt);
  keyWindow.Left=q.X;keyWindow.Top=q.Y;
  }
+ [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
+ [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
+ void Lower(){
+ if(!locked||keyWindow==null)return;
+ if(WindowState==WindowState.Minimized)ShowWindow(hwnd,4);
+ const uint noMoveSizeActivate=19;
+ SetWindowPos(new WindowInteropHelper(keyWindow).Handle,new IntPtr(1),0,0,0,0,noMoveSizeActivate);
+ SetWindowPos(hwnd,new IntPtr(1),0,0,0,0,noMoveSizeActivate);
+ }
+ string draftDeadline="";
+ static Func<string> DeadlineFields(StackPanel p,string current){
+ var block=new DockPanel{Margin=new Thickness(0,5,0,8)};
+ var date=new DatePicker{Width=170,FirstDayOfWeek=DayOfWeek.Monday};
+ var clock=new TextBox{Width=65,Text="23:59",Padding=new Thickness(4),VerticalContentAlignment=VerticalAlignment.Center};
+ if(!String.IsNullOrEmpty(current)){date.SelectedDate=DateTime.Parse(current).Date;clock.Text=current.Substring(11);}
+ var reset=new Button{Content="清除",Padding=new Thickness(6,2,6,2)};
+ reset.Click+=delegate{date.SelectedDate=null;date.Text="";clock.Text="23:59";};
+ Put(block,date);Put(block,reset,Dock.Right);Put(block,clock);
+ p.Children.Add(new TextBlock{Text="截止日期（选填）和时间 HH:mm",Margin=new Thickness(0,10,0,0)});p.Children.Add(block);
+ return delegate{
+ if(!date.SelectedDate.HasValue)return "";
+ DateTime time;
+ if(!DateTime.TryParseExact(clock.Text.Trim(),"H:mm",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out time)){MessageBox.Show("请按 18:30 这样的格式填写截止时间");return null;}
+ return Stamp(date.SelectedDate.Value.Date+time.TimeOfDay);
+ };
+ }
+ void PickDeadline(){
+ StackPanel p;var w=Dialog("截止时间",out p);var read=DeadlineFields(p,draftDeadline);
+ ButtonOf(p,"确定",()=>{var result=read();if(result==null)return;draftDeadline=result;w.Close();Draw();input.Focus();input.CaretIndex=input.Text.Length;}).IsDefault=true;
+ w.ShowDialog();
+ }
+ static bool Late(Item i){return i.done==""&&!String.IsNullOrEmpty(i.deadline)&&String.CompareOrdinal(i.deadline,Stamp(DateTime.Now))<0;}
+ readonly List<Action> updates=new List<Action>();
  void Lock(){
  if(locked)return;
- locked=true;
+ Topmost=d.pin=false;locked=d.desktopLocked=true;
  keyWindow=new Window{Title="Ticky 解锁",Owner=this,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ShowActivated=false,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize,Width=30,Height=30,Content=LockButton(true),Topmost=Topmost};
  AlignKey();keyWindow.Show();keyButton.Opacity=0;
- SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)|32);
+ SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)|32);Lower();Save();
  }
  void Wrap(){
  var host=new Grid();Content=host;host.Children.Add(shell);
@@ -141,7 +176,7 @@ class Ticky:Window {
  host.Children.Add(grip);
  if(locked){keyButton.Opacity=0;Dispatcher.BeginInvoke(new Action(AlignKey),DispatcherPriority.Loaded);}
  }
- void Unlock(){locked=false;if(keyWindow!=null){keyWindow.Close();keyWindow=null;}keyButton.Opacity=1;SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)&~32);Show();WindowState=WindowState.Normal;Fit();Activate();}
+ void Unlock(){bool wasLocked=locked;locked=d.desktopLocked=false;if(keyWindow!=null){keyWindow.Close();keyWindow=null;}keyButton.Opacity=1;SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)&~32);Show();WindowState=WindowState.Normal;Fit();Activate();if(wasLocked)Save();}
  void Tray(){
  tray=new F.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location),Visible=true,Text="Ticky · 轻记"};
  var menu=new F.ContextMenuStrip();
@@ -154,9 +189,10 @@ class Ticky:Window {
  void Notify(string msg){tray.ShowBalloonTip(5000,"Ticky · 轻记",msg,F.ToolTipIcon.Info);}
  static string Stamp(DateTime t){return t.ToString("yyyy-MM-dd HH:mm");}
  void Tick(){
+ Lower();foreach(var update in updates)update();
  var flag=Path.Combine(dir,"show");if(File.Exists(flag)){File.Delete(flag);Unlock();}
- if(DateTime.Now.Hour==0&&DateTime.Now.Minute==0&&input.Text=="")Draw();var list=d.tasks.Where(i=>i.done==""&&!i.alert&&i.due!=""&&String.CompareOrdinal(i.due,Stamp(DateTime.Now))<=0).ToList();
- if(list.Count>0){Notify(String.Join("\n",list.Select(i=>i.title)).Substring(0,Math.Min(200,String.Join("\n",list.Select(i=>i.title)).Length)));foreach(var i in list)i.alert=true;Save();if(input.Text=="")Draw();}
+ if(DateTime.Now.Hour==0&&DateTime.Now.Minute==0&&input!=null&&input.Text=="")Draw();var list=d.tasks.Where(i=>i.done==""&&!i.alert&&i.due!=""&&String.CompareOrdinal(i.due,Stamp(DateTime.Now))<=0).ToList();
+ if(list.Count>0){Notify(String.Join("\n",list.Select(i=>i.title)).Substring(0,Math.Min(200,String.Join("\n",list.Select(i=>i.title)).Length)));foreach(var i in list)i.alert=true;Save();if(input!=null&&input.Text=="")Draw();}
  }
  static B ColorOf(string c){return (B)new BrushConverter().ConvertFromString("#"+c);}
  TextBlock Text(string s,double size,B color){return new TextBlock{Text=s,Foreground=color,FontSize=size,VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};}
@@ -170,6 +206,7 @@ class Ticky:Window {
  void Change(){Save();Draw();Fit();}
  void Drag(object s,MouseButtonEventArgs e){if(e.LeftButton==MouseButtonState.Pressed){DragMove();Fit();Save();}}
  void Draw(){
+ updates.Clear();string draft=input==null?"":input.Text;
  bool small=d.mode==2&&!expanded,mini=d.mode==1,clear=d.mode==3||d.theme==3,light=!clear&&(d.theme==1||d.theme==2);
  fg=ColorOf(light?"252B34":"F1F4FA");muted=ColorOf(light?"636B72":"AAB4C6");accent=ColorOf(light?"08765D":"77E5BE");panel=ColorOf(light?"12000000":"10FFFFFF");
  var bg=ColorOf(clear?"01000000":d.theme==1?"F7FAFD":d.theme==2?"FFF4DF":"1B202B");bg.Opacity=d.opacity;
@@ -183,9 +220,10 @@ class Ticky:Window {
  if(small)return;
  var foot=new DockPanel();
  Put(foot,Btn("＋",()=>AddInput(),"添加",18,accent),Dock.Right);
+ Put(foot,Btn(draftDeadline==""?"截止":draftDeadline.Substring(5,5),PickDeadline,draftDeadline==""?"选填截止时间":draftDeadline,12,accent),Dock.Right);
  input=new TextBox{Foreground=fg,CaretBrush=accent,Background=Brushes.Transparent,BorderThickness=new Thickness(0),FontSize=14,VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(6,0,0,0)};
  input.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)AddInput();};
- var grid=new Grid();var hint=Text("  添加待办，回车保存",13,muted);hint.IsHitTestVisible=false;grid.Children.Add(hint);grid.Children.Add(input);input.TextChanged+=delegate{hint.Visibility=input.Text==""?Visibility.Visible:Visibility.Hidden;};Put(foot,grid);
+ var grid=new Grid();var hint=Text("  添加待办…",13,muted);hint.IsHitTestVisible=false;grid.Children.Add(hint);grid.Children.Add(input);input.TextChanged+=delegate{hint.Visibility=input.Text==""?Visibility.Visible:Visibility.Hidden;};input.Text=draft;Put(foot,grid);
  Put(root,new Border{Background=panel,CornerRadius=new CornerRadius(10),Padding=new Thickness(4),Child=foot},Dock.Bottom);
  var info=new DockPanel{Margin=new Thickness(0,4,0,6)};
  Put(info,Btn(history?"返回待办":"已完成 "+d.tasks.Count(i=>i.done!=""),()=>{history=!history;Draw();},"查看或恢复",12,muted),Dock.Right);
@@ -209,6 +247,11 @@ class Ticky:Window {
  string meta=String.Join("   ",new[]{i.project,history?i.done:i.due,i.daily?"每天":""}.Where(v=>v!=""));
  if(!mini&&meta!="")body.Children.Add(Text(meta,11,i.alert&&!history?ColorOf("EF806B"):muted));
  body.ToolTip=i.title+"\n"+meta;
+ if(!String.IsNullOrEmpty(i.deadline)){
+ var label=Text("",11,accent);body.Children.Add(label);
+ Action refresh=delegate{bool late=Late(i);label.Text=(late?"已逾期  ":"截止  ")+i.deadline;label.Foreground=late?ColorOf("FA735E"):accent;};
+ updates.Add(refresh);refresh();
+ }
  body.MouseLeftButtonDown+=(s,e)=>{if(e.ClickCount==2)Edit(i);};
  body.MouseMove+=(s,e)=>{if(!history&&e.LeftButton==MouseButtonState.Pressed)DragDrop.DoDragDrop(body,i.id,DragDropEffects.Move);};
  Put(row,body);
@@ -219,7 +262,7 @@ class Ticky:Window {
  void Toggle(Item i){
  if(i.done!=""){i.done="";i.alert=false;}
  else{i.done=Stamp(DateTime.Now);
- if(i.daily){var next=new Item();next.title=i.title;next.project=i.project;next.high=i.high;next.daily=true;next.due=Stamp((DateTime.Parse(i.due).Date>DateTime.Today?DateTime.Parse(i.due).Date:DateTime.Today).AddDays(1)+DateTime.Parse(i.due).TimeOfDay);d.tasks.Insert(0,next);i.daily=false;}}
+ if(i.daily){var next=new Item();next.title=i.title;next.project=i.project;next.high=i.high;next.daily=true;next.due=Stamp((DateTime.Parse(i.due).Date>DateTime.Today?DateTime.Parse(i.due).Date:DateTime.Today).AddDays(1)+DateTime.Parse(i.due).TimeOfDay);if(!String.IsNullOrEmpty(i.deadline))next.deadline=Stamp(DateTime.Parse(i.deadline)+(DateTime.Parse(next.due)-DateTime.Parse(i.due)));d.tasks.Insert(0,next);i.daily=false;}}
  Change();
  }
  static void Option(ContextMenu m,string name,Action f){var a=new MenuItem{Header=name};a.Click+=delegate{f();};m.Items.Add(a);}
@@ -239,7 +282,7 @@ class Ticky:Window {
  for(int j=0;j<4;j++){int k=j;Option(m,(d.mode==k?"✓  ":"    ")+modes[k],()=>{expanded=false;d.mode=k;Change();});}
  m.Items.Add(new Separator());
  Option(m,"外观与启动",Settings);Option(m,d.pin?"取消置顶":"始终置顶",()=>{Topmost=d.pin=!d.pin;Save();});
- Option(m,"锁定并穿透鼠标",Lock);
+ Option(m,"锁定到桌面（关闭置顶）",Lock);
  Option(m,"AI 配置",Config);Option(m,"打开数据目录",()=>System.Diagnostics.Process.Start(dir));
  Option(m,"隐藏到托盘",Hide);Option(m,"退出",Close);Open(m,el);
  }
@@ -268,9 +311,9 @@ class Ticky:Window {
  }
  void Edit(Item i){
  StackPanel p;var w=Dialog("编辑待办",out p);var title=Field(p,"内容",i.title);var project=Field(p,"项目",i.project);var due=Field(p,"提醒时间  yyyy-MM-dd HH:mm，可留空",i.due);
- var daily=new CheckBox{Content="每天重复，完成后生成下一次",IsChecked=i.daily};p.Children.Add(daily);
+ var read=DeadlineFields(p,i.deadline);var daily=new CheckBox{Content="每天重复，完成后生成下一次",IsChecked=i.daily};p.Children.Add(daily);
  ButtonOf(p,"保存",()=>{DateTime dt;if(title.Text.Trim()==""||((daily.IsChecked==true||due.Text!="")&&!DateTime.TryParse(due.Text,out dt))){MessageBox.Show("请检查标题和时间");return;}
- i.title=title.Text.Trim();i.project=project.Text.Trim();i.daily=daily.IsChecked==true;i.due=due.Text==""?"":Stamp(DateTime.Parse(due.Text));i.alert=false;filter="";w.Close();Change();});w.ShowDialog();
+ var end=read();if(end==null)return;i.deadline=end;i.title=title.Text.Trim();i.project=project.Text.Trim();i.daily=daily.IsChecked==true;i.due=due.Text==""?"":Stamp(DateTime.Parse(due.Text));i.alert=false;filter="";w.Close();Change();});w.ShowDialog();
  }
  static Item Parse(string s){
  var i=new Item();s=s.Trim();i.high=s.StartsWith("!!");if(i.high)s=s.Substring(2);
@@ -286,12 +329,12 @@ class Ticky:Window {
  }else if(day.Success)i.due=Stamp(date.AddHours(9));
  i.title=s.Trim();return i;
  }
- bool Add(string s){var i=Parse(s);if(i.title=="")return false;d.tasks.Insert(0,i);filter="";history=false;Change();return true;}
- void AddInput(){if(Add(input.Text))input.Focus();}
+ bool Add(string s,string end="",bool inline=false){var i=Parse(s);if(i.title=="")return false;i.deadline=end;if(inline){input.Clear();draftDeadline="";}d.tasks.Insert(0,i);filter="";history=false;Change();return true;}
+ void AddInput(){if(Add(input.Text,draftDeadline,true))input.Focus();}
  void Quick(){
  Unlock();if(OwnedWindows.Count>0){OwnedWindows[0].Activate();return;}
  StackPanel p;var w=Dialog("快速添加",out p);var field=Field(p,"例如  !! 明天下午3点 #工作 核对接口","");
- ButtonOf(p,"回车添加",()=>{if(Add(field.Text))w.Close();}).IsDefault=true;w.Loaded+=delegate{field.Focus();};w.KeyDown+=(s,e)=>{if(e.Key==Key.Escape)w.Close();};w.ShowDialog();
+ var read=DeadlineFields(p,"");ButtonOf(p,"回车添加",()=>{var end=read();if(end!=null&&Add(field.Text,end))w.Close();}).IsDefault=true;w.Loaded+=delegate{field.Focus();};w.KeyDown+=(s,e)=>{if(e.Key==Key.Escape)w.Close();};w.ShowDialog();
  }
  static string Protect(string s){return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(s),null,DataProtectionScope.CurrentUser));}
  static string Secret(string s){return s==""?"":Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s),null,DataProtectionScope.CurrentUser));}
@@ -362,9 +405,13 @@ class Ticky:Window {
  if(!i.high||i.project!="工作"||i.due!=Stamp(DateTime.Today.AddDays(1).AddHours(15)))throw new Exception("parse");
  Toggle(i);if(Read(file).tasks.First().done=="")throw new Exception("done");Toggle(i);
  Add("每天 22:00 写日记");Toggle(d.tasks.First());
- Add("#学习 整理读书笔记");Add("#生活 预约周末活动");
+ Add("#学习 整理读书笔记",Stamp(DateTime.Today.AddDays(3).AddHours(18)));Add("#生活 预约周末活动");
  if(Read(file+".bak").tasks.Count!=4)throw new Exception("backup");
- var work=Read(file).tasks;Plan(js.Deserialize<Reply>("{\"ops\":[{\"action\":\"add\",\"title\":\"test\"}]}"),work);
+ var old=js.Deserialize<Item>("{}");if(Late(old)||old.deadline!="")throw new Exception("legacy");
+ input.Text="draft";Draw();if(input.Text!="draft")throw new Exception("draft");input.Clear();
+ var work=Read(file).tasks;
+ if(work[0].deadline!=""||work[1].deadline==""||work[1].due!=""||Late(work[1]))throw new Exception("optional deadline");
+ if(!Late(new Item{deadline=Stamp(DateTime.Now.AddMinutes(-10))}))throw new Exception("late");Plan(js.Deserialize<Reply>("{\"ops\":[{\"action\":\"add\",\"title\":\"test\"}]}"),work);
  Plan(new Reply{ops=new List<Op>{new Op{action="edit",id=work[0].id,title="updated"},new Op{action="done",id=work[0].id}}},work);if(work[0].title!="updated"||work[0].done==""||d.tasks[0].done!="")throw new Exception("AI edit");if(work.Count!=6||d.tasks.Count!=5)throw new Exception("plan");
  for(int j=0;j<4;j++){d.mode=j;Draw();var sz=new Size(Width,Height);var host=(Grid)Content;host.Measure(sz);host.Arrange(new Rect(sz));host.UpdateLayout();
  var img=new RenderTargetBitmap((int)Width,(int)Height,96,96,PixelFormats.Pbgra32);img.Render(host);

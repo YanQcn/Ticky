@@ -1,0 +1,12 @@
+*.exe
+*.zip
+*.log
+*.bak
+*.tmp
+*.json
+*.pdb
+.env*
+.vs/
+v11/
+bin/
+obj/

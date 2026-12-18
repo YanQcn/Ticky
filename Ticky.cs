@@ -118,22 +118,44 @@ partial class Ticky:Window {
  Height=d.heights[k]=Math.Max(HMin(),Math.Min(SystemParameters.VirtualScreenHeight,h));
  }
  Border LockButton(bool closed){
- var b=new Border{Width=30,Height=30,CornerRadius=new CornerRadius(9),Background=closed?ColorOf("7DEAC4"):panel,Cursor=Cursors.Hand,ToolTip=closed?"点击解锁，恢复鼠标操作":"锁定窗口，沉到桌面并穿透鼠标"};
+ var b=new Border{Width=30,Height=30,CornerRadius=new CornerRadius(9),Background=closed?ColorOf("7DEAC4"):panel,Cursor=Cursors.Hand,ToolTip=closed?"点击解锁，恢复鼠标操作":"锁定窗口，保留添加和办结，其余区域穿透"};
  var shape=new System.Windows.Shapes.Path{Stroke=closed?ColorOf("122F30"):accent,StrokeThickness=1.65,StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,Width=20,Height=20,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Data=Geometry.Parse("M5,9 L15,9 Q17,9 17,11 L17,16 Q17,18 15,18 L5,18 Q3,18 3,16 L3,11 Q3,9 5,9 Z M10,12 L10,15 M6,9 L6,6 A4,4 0 0 1 14,6 "+(closed?"L14,9":""))};
  b.Child=shape;
  b.MouseLeftButtonDown+=(s,e)=>{e.Handled=true;if(closed)Unlock();else Lock();};
  return b;
  }
+ Canvas overlay;
+ Border footer,slotBox,quickButton;
+ readonly Dictionary<Border,Item> targets=new Dictionary<Border,Item>();
  void AlignKey(){
- if(keyWindow==null||!keyButton.IsLoaded)return;
- var pt=keyButton.PointToScreen(new Point());
- var q=PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice.Transform(pt);
- keyWindow.Left=q.X;keyWindow.Top=q.Y;
+ if(!locked||keyWindow==null||!keyButton.IsLoaded)return;
+ keyWindow.Left=Left;keyWindow.Top=Top;keyWindow.Width=Width;keyWindow.Height=Height;
+ overlay.Children.Clear();
+ Action<FrameworkElement,FrameworkElement> place=(source,view)=>{
+ var pt=source.TranslatePoint(new Point(),this);
+ Canvas.SetLeft(view,pt.X);Canvas.SetTop(view,pt.Y);
+ view.Width=source.ActualWidth;view.Height=source.ActualHeight;
+ overlay.Children.Add(view);
+ };
+ place(keyButton,LockButton(true));
+ if(slotBox!=null)place(slotBox,footer);
+ else place(quickButton,HitArea(Quick));
+ foreach(var pair in targets){
+ var item=pair.Value;
+ var y=pair.Key.TranslatePoint(new Point(),this).Y;
+ if(y>=0&&y+pair.Key.ActualHeight<=slotBox.TranslatePoint(new Point(),this).Y+1)
+ place(pair.Key,HitArea(()=>Toggle(item)));
+ }
+ }
+ Border HitArea(Action action){
+ var hit=new Border{Background=ColorOf("02000000"),Cursor=Cursors.Hand};
+ hit.MouseLeftButtonDown+=(s,e)=>{e.Handled=true;action();};
+ return hit;
  }
  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
  void Lower(){
- if(!locked||keyWindow==null)return;
+ if(!locked||keyWindow==null||OwnedWindows.Count>1)return;
  if(WindowState==WindowState.Minimized)ShowWindow(hwnd,4);
  const uint noMoveSizeActivate=19;
  SetWindowPos(new WindowInteropHelper(keyWindow).Handle,new IntPtr(1),0,0,0,0,noMoveSizeActivate);
@@ -158,7 +180,7 @@ partial class Ticky:Window {
  }
  void PickDeadline(){
  StackPanel p;var w=Dialog("截止时间",out p);var read=DeadlineFields(p,draftDeadline);
- ButtonOf(p,"确定",()=>{var result=read();if(result==null)return;draftDeadline=result;w.Close();Draw();input.Focus();input.CaretIndex=input.Text.Length;}).IsDefault=true;
+ ButtonOf(p,"确定",()=>{var result=read();if(result==null)return;draftDeadline=result;w.Close();Draw();FocusInput();}).IsDefault=true;
  w.ShowDialog();
  }
  static bool Late(Item i){return i.done==""&&!String.IsNullOrEmpty(i.deadline)&&String.CompareOrdinal(i.deadline,Stamp(DateTime.Now))<0;}
@@ -166,8 +188,8 @@ partial class Ticky:Window {
  void Lock(){
  if(locked)return;
  Topmost=d.pin=false;locked=d.desktopLocked=true;
- keyWindow=new Window{Title="Ticky 解锁",Owner=this,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ShowActivated=false,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize,Width=30,Height=30,Content=LockButton(true),Topmost=Topmost};
- AlignKey();keyWindow.Show();keyButton.Opacity=0;
+ keyWindow=new Window{Title="Ticky 解锁",Owner=this,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ShowActivated=false,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize,Width=30,Height=30,FontFamily=FontFamily,UseLayoutRounding=true,Content=overlay=new Canvas(),Topmost=Topmost};
+ Draw();UpdateLayout();AlignKey();keyWindow.Show();keyWindow.Activated+=delegate{Dispatcher.BeginInvoke(new Action(Lower));};
  SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)|32);Lower();Save();
  }
  void Wrap(){
@@ -183,7 +205,7 @@ partial class Ticky:Window {
  host.Children.Add(grip);
  if(locked){keyButton.Opacity=0;Dispatcher.BeginInvoke(new Action(AlignKey),DispatcherPriority.Loaded);}
  }
- void Unlock(){bool wasLocked=locked;locked=d.desktopLocked=false;if(keyWindow!=null){keyWindow.Close();keyWindow=null;}keyButton.Opacity=1;SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)&~32);Show();WindowState=WindowState.Normal;Fit();Activate();if(wasLocked)Save();}
+ void Unlock(){bool wasLocked=locked;locked=d.desktopLocked=false;if(keyWindow!=null){keyWindow.Close();keyWindow=null;}overlay=null;Draw();SetWindowLong(hwnd,-20,GetWindowLong(hwnd,-20)&~32);Show();WindowState=WindowState.Normal;Fit();Activate();if(wasLocked)Save();}
  void Tray(){
  tray=new F.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location),Visible=true,Text="Ticky · 轻记"};
  var menu=new F.ContextMenuStrip();
@@ -217,7 +239,7 @@ partial class Ticky:Window {
  void Change(){Save();Draw();Fit();}
  void Drag(object s,MouseButtonEventArgs e){if(e.LeftButton==MouseButtonState.Pressed){DragMove();Fit();Save();}}
  void Draw(){
- updates.Clear();string draft=input==null?"":input.Text;
+ targets.Clear();slotBox=null;effects.Clear();finishing.Clear();updates.Clear();string draft=input==null?"":input.Text;
  bool small=d.mode==2&&!expanded,mini=d.mode==1,clear=d.mode==3||d.theme==3,light=!clear&&(d.theme==1||d.theme==2);
  fg=ColorOf(light?"252B34":"F1F4FA");muted=ColorOf(light?"636B72":"AAB4C6");accent=ColorOf(light?"08765D":"77E5BE");panel=ColorOf(light?"12000000":"10FFFFFF");
  var bg=ColorOf(clear?"01000000":d.theme==1?"F7FAFD":d.theme==2?"FFF4DF":"1B202B");bg.Opacity=d.opacity;
@@ -226,7 +248,7 @@ partial class Ticky:Window {
  var head=new DockPanel{Background=Brushes.Transparent,Cursor=Cursors.SizeAll};head.MouseLeftButtonDown+=Drag;
  int n=d.tasks.Count(i=>i.done=="");
  Put(head,Btn("⋯",()=>Menu(head),"显示与设置",20),Dock.Right);
- Put(head,Btn(small?"＋":"✦",()=>{if(small)Quick();else AI();},"快速添加 / AI 助手",18,accent),Dock.Right);
+ Put(head,quickButton=Btn(small?"＋":"✦",()=>{if(small)Quick();else AI();},"快速添加 / AI 助手",18,accent),Dock.Right);
  keyButton=LockButton(false);Put(head,keyButton);Wrap();var title=Text(small?"  "+n+" 项待办":"  Ticky   /   "+DateTime.Now.ToString("MM.dd"),small?14:15,accent);title.FontWeight=FontWeights.SemiBold;Put(head,title);Put(root,head,Dock.Top);
  if(small)return;
  var foot=new DockPanel();
@@ -235,7 +257,12 @@ partial class Ticky:Window {
  input=new TextBox{Foreground=fg,CaretBrush=accent,Background=Brushes.Transparent,BorderThickness=new Thickness(0),FontSize=14,VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(6,0,0,0)};
  input.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)AddInput();};
  var grid=new Grid();var hint=Text("  添加待办…",13,muted);hint.IsHitTestVisible=false;grid.Children.Add(hint);grid.Children.Add(input);input.TextChanged+=delegate{hint.Visibility=input.Text==""?Visibility.Visible:Visibility.Hidden;};input.Text=draft;Put(foot,grid);
- Put(root,new Border{Background=panel,CornerRadius=new CornerRadius(10),Padding=new Thickness(4),Child=foot},Dock.Bottom);
+ footer=new Border{Background=panel,CornerRadius=new CornerRadius(10),Padding=new Thickness(4),Child=foot};
+ if(locked){
+ footer.Measure(new Size(Width-30,double.PositiveInfinity));
+ slotBox=new Border{Height=footer.DesiredSize.Height};
+ Put(root,slotBox,Dock.Bottom);
+ }else Put(root,footer,Dock.Bottom);
  var visible=VisibleItems().ToList();
  var info=new DockPanel{Margin=new Thickness(0,4,0,6)};
  Put(info,Btn(history?"返回待办":"已完成 "+d.tasks.Count(i=>i.done!=""&&Matches(i)),()=>{history=!history;Draw();},"查看或恢复",12,muted),Dock.Right);
@@ -257,7 +284,7 @@ partial class Ticky:Window {
  }
  Border Row(Item i,bool mini){
  var row=new DockPanel();
- Put(row,Btn(history?"✓":"○",()=>Toggle(i),history?"恢复":"完成",19,i.high?ColorOf("EF806B"):accent));
+ var toggle=Btn(history?"✓":"○",()=>Toggle(i),history?"恢复":"完成",19,i.high?ColorOf("EF806B"):accent);Put(row,toggle);if(locked)targets.Add(toggle,i);
  Put(row,Btn("⋮",()=>TaskMenu(row,i),"编辑、推迟或删除",16,muted),Dock.Right);
  var body=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent,Cursor=Cursors.Hand};
  var t=Text((i.high?"!  ":"")+i.title,d.taskFont,fg);body.Children.Add(t);
@@ -277,12 +304,62 @@ partial class Ticky:Window {
  Put(row,body);
  var box=new Border{Child=row,CornerRadius=new CornerRadius(9),Background=panel,Padding=new Thickness(1,mini?0:6,1,mini?0:6),Margin=new Thickness(0,0,0,5),BorderThickness=new Thickness(i.project==""?0:3,0,0,0),BorderBrush=i.project==""?Brushes.Transparent:ColorOf(ProjectColor(i.project)),AllowDrop=!history&&!d.autoSort};
  box.Drop+=(s,e)=>{var src=d.tasks.Find(a=>a.id==(string)e.Data.GetData(DataFormats.Text));if(src!=null&&src!=i){int at=d.tasks.IndexOf(i);d.tasks.Remove(src);d.tasks.Insert(at,src);Change();}};
- return box;
+ if(!history)effects[i]=()=>Celebrate(i,box,t,toggle);return box;
+ }
+ readonly Dictionary<Item,Action> effects=new Dictionary<Item,Action>();
+ readonly HashSet<Item> finishing=new HashSet<Item>();
+ void Celebrate(Item item,Border box,TextBlock title,Border toggle){
+ var host=(Grid)Content;
+ var layer=new Canvas{IsHitTestVisible=false,ClipToBounds=true};
+ host.Children.Add(layer);
+ var mark=(TextBlock)toggle.Child;
+ mark.Text="✓";mark.Foreground=accent;
+ box.IsHitTestVisible=false;
+ var origin=toggle.TranslatePoint(new Point(toggle.ActualWidth*.5,toggle.ActualHeight*.5),host);
+ var start=title.TranslatePoint(new Point(0,title.ActualHeight*.51),host);
+ var measured=new FormattedText(title.Text,System.Globalization.CultureInfo.CurrentCulture,FlowDirection.LeftToRight,new Typeface(title.FontFamily,title.FontStyle,title.FontWeight,title.FontStretch),title.FontSize,fg,VisualTreeHelper.GetDpi(title).PixelsPerDip);
+ double length=Math.Min(title.ActualWidth,measured.Width);
+ var line=new Border{Height=2,CornerRadius=new CornerRadius(1),Background=accent};
+ Canvas.SetLeft(line,start.X);Canvas.SetTop(line,start.Y);layer.Children.Add(line);
+ var rng=new Random(item.id.GetHashCode());
+ string[] colors={"68E9BF","FFC65B","FF859D","87B9FF","BF9CFF","FFF2AD"};
+ var frames=new List<Action<double>>();
+ for(int n=0;n<34;n++){
+ double speed=100+rng.NextDouble()*220,angle=-1.76+rng.NextDouble()*1.95;
+ double vx=speed*Math.Cos(angle),vy=speed*Math.Sin(angle);
+ double spin=rng.Next(180,760)*(n%2==0?1:-1),delay=rng.NextDouble()*.095;
+ var rotation=new RotateTransform();
+ var bit=new Border{Width=3+rng.Next(3),Height=5+rng.Next(6),Background=ColorOf(colors[n%colors.Length]),CornerRadius=new CornerRadius(n%4==0?4:1),RenderTransformOrigin=new Point(.5,.5),RenderTransform=rotation,Opacity=0};
+ layer.Children.Add(bit);
+ frames.Add(elapsed=>{
+ double t=elapsed-delay;if(t<0)return;
+ Canvas.SetLeft(bit,origin.X+vx*t);Canvas.SetTop(bit,origin.Y+vy*t+310*t*t);
+ rotation.Angle=spin*t;bit.Opacity=Math.Min(1,Math.Max(0,(.96-t)*2.1));
+ });
+ }
+ var watch=System.Diagnostics.Stopwatch.StartNew();
+ EventHandler render=null;
+ render=delegate{
+ double t=watch.Elapsed.TotalSeconds;
+ if(Content!=host||!IsLoaded||t>=1.22){
+ CompositionTarget.Rendering-=render;
+ finishing.Remove(item);host.Children.Remove(layer);
+ if(IsLoaded&&Content==host&&finishing.Count==0)Draw();
+ return;
+ }
+ line.Width=length*(1-Math.Pow(1-Math.Min(1,t/.38),3));
+ double f=Math.Max(0,Math.Min(1,(t-.49)/.73));
+ box.Opacity=line.Opacity=1-f*f*(3-2*f);
+ foreach(var update in frames)update(t);
+ };
+ CompositionTarget.Rendering+=render;
  }
  void Toggle(Item i){
+ if(finishing.Contains(i))return;
  if(i.done!=""){i.done="";i.alert=false;}
  else{i.done=Stamp(DateTime.Now);
  if(i.daily){var next=new Item();next.title=i.title;next.project=i.project;next.high=i.high;next.daily=true;Advance(i,next);d.tasks.Insert(0,next);i.daily=false;}}
+ Action play;if(i.done!=""&&IsLoaded&&SystemParameters.ClientAreaAnimation&&effects.TryGetValue(i,out play)){Save();finishing.Add(i);play();return;}
  Change();
  }
  static void Option(ContextMenu m,string name,Action f){var a=new MenuItem{Header=name};a.Click+=delegate{f();};m.Items.Add(a);}
@@ -362,9 +439,12 @@ partial class Ticky:Window {
  i.title=s.Trim();return i;
  }
  bool Add(string s,string end="",bool inline=false){var i=Parse(s);if(i.title=="")return false;i.deadline=end;if(inline){input.Clear();draftDeadline="";}d.tasks.Insert(0,i);filter=search="";period=0;history=false;Change();return true;}
- void AddInput(){if(Add(input.Text,draftDeadline,true))input.Focus();}
+ void FocusInput(){
+ Dispatcher.BeginInvoke(new Action(()=>{if(input!=null&&input.IsLoaded){input.Focus();input.CaretIndex=input.Text.Length;}}),DispatcherPriority.Input);
+ }
+ void AddInput(){if(Add(input.Text,draftDeadline,true))FocusInput();}
  void Quick(){
- Unlock();if(OwnedWindows.Count>0){OwnedWindows[0].Activate();return;}
+ if(!locked)Unlock();foreach(Window child in OwnedWindows)if(child!=keyWindow){child.Activate();return;}
  StackPanel p;var w=Dialog("快速添加",out p);var field=Field(p,"例如  !! 明天下午3点 #工作 核对接口","");
  var read=DeadlineFields(p,"");ButtonOf(p,"回车添加",()=>{var end=read();if(end!=null&&Add(field.Text,end))w.Close();}).IsDefault=true;w.Loaded+=delegate{field.Focus();};w.KeyDown+=(s,e)=>{if(e.Key==Key.Escape)w.Close();};w.ShowDialog();
  }

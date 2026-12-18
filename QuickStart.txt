@@ -1,0 +1,27 @@
+﻿Ticky | Windows desktop to-do widget
+https://github.com/YanQcn/Ticky
+
+1. On 64-bit Windows with .NET Framework 4.8 or later, extract the entire
+   ZIP and run Ticky.exe. The interface is in Chinese. No account or
+   installer is needed. The executable is not code-signed.
+2. Press Alt+Q to add a task, type a title and press Enter. The 截止 button
+   sets an optional deadline. Reminders are independent from deadlines.
+3. Click a circle to finish. Open 已完成 to restore a task. Double-click a
+   title to edit. Drag the header to move and the bottom right to resize.
+4. Lock with the padlock. You can still add and complete tasks. Other areas
+   pass clicks through. Unlock with the padlock or from the system tray.
+5. Use ⋯ for appearance, shortcuts, backup exports and AI settings.
+   筛选 opens search and date filters. If Alt+Q is taken, double-click
+   the tray icon.
+6. To update, exit Ticky from the tray (退出), back up the data folder and
+   replace the application files.
+
+Tasks are stored in plain text in %LOCALAPPDATA%\Ticky. Keep this folder,
+backups and exports private. To uninstall, disable auto-start, exit Ticky
+and delete the application folder. Local data stays on your PC.
+AI is optional. Only send data to a trusted OpenAI-compatible endpoint.
+The default scope sends the text you type. Broader scopes also send tasks.
+Review the proposed operations before confirming.
+
+English guide: https://github.com/YanQcn/Ticky/blob/main/README.en.md
+License: MIT, see LICENSE.

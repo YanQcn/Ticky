@@ -1,0 +1,66 @@
+name: Windows build and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test Windows ZIP
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, self-test and verify ZIP contents
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ticky-windows
+          path: |
+            bin/Ticky-Windows.zip
+            bin/Ticky-Windows.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish version tag
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ticky-windows
+      - name: Verify digest and publish both files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tr -d '\r' < Ticky-Windows.zip.sha256 | sha256sum --check -
+          cat > notes.md <<'NOTES'
+          **[下载 Windows 免安装包 · Download for Windows](./Ticky-Windows.zip)**
+
+          解压整个 `Ticky-Windows.zip`，双击 `Ticky.exe`。升级前请先退出托盘程序并备份 `%LOCALAPPDATA%\Ticky`。
+          Extract the ZIP and open `Ticky.exe`. Before upgrading, exit the tray app and back up the data folder.
+
+          - 64-bit Windows · .NET Framework 4.8+ · 中文界面 / Chinese UI
+          - 未签名 / Unsigned · SHA-256 checksum provided
+          NOTES
+          sed -i "s|[.]/Ticky-Windows[.]zip)|https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/Ticky-Windows.zip)|" notes.md
+          gh release create "$GITHUB_REF_NAME" Ticky-Windows.zip Ticky-Windows.zip.sha256 \
+            --verify-tag --title "Ticky $GITHUB_REF_NAME · Windows" --notes-file notes.md --generate-notes
